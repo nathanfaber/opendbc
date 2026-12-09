@@ -1,3 +1,4 @@
+import json
 import unittest
 import numpy as np
 
@@ -446,3 +447,42 @@ class TestToyotaPCMModel(unittest.TestCase):
                 pitch=rng.uniform(-0.15, 0.15), braking=rng.random() < 0.5, neutral_force=rng.uniform(-800, 1400),
                 turbine=rng.choice([None, 0.0, 300.0]))
       assert params.ACCEL_MIN - 1e-6 <= self.sent[-1] <= params.ACCEL_MAX + 1e-6
+
+
+class TestToyotaLaunchVariants(TestToyotaPCMModel):
+  """test hook: the maneuver daemon picks the launch boost through a variant file"""
+  def setUp(self):
+    import tempfile
+    super().setUp()
+    self.tmp = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+    self.CI.CC.variant_file = self.cc.VariantFile(self.tmp.name)
+
+  def tearDown(self):
+    import os
+    os.unlink(self.tmp.name)
+
+  def write(self, d):
+    with open(self.tmp.name, 'w') as f:
+      json.dump(d, f)
+
+  def launch(self, req=0.75):
+    for _ in range(40):
+      self.step(-1.0, 5.0)  # moving: a new variant is adopted
+    for _ in range(40):
+      self.step(-2.0, 0.0, stopping=True)
+    force, _ = self.step(req, 0.0, turbine=0.0)
+    return force - req
+
+  def test_fixed_boost_variant(self):
+    self.write({'name': 'fixed_0.5', 'boost_fixed': 0.5})
+    assert abs(self.launch() - 0.5) < 0.02
+
+  def test_default_without_file(self):
+    import os
+    os.unlink(self.tmp.name)
+    open(self.tmp.name, 'w').close()  # recreated for tearDown, but empty: invalid -> default
+    assert abs(self.launch() - self.boost(0.75)) < 0.02
+
+  def test_invalid_variant_is_default(self):
+    self.write({'name': 'bad', 'boost_fixed': 5.0})
+    assert abs(self.launch() - self.boost(0.75)) < 0.02

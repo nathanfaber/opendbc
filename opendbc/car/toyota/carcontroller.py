@@ -1,5 +1,8 @@
+import json
 import math
+import os
 from collections import deque
+from dataclasses import dataclass, fields
 import numpy as np
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, make_tester_present_msg, structs
 from opendbc.car.common.filter_simple import FirstOrderFilter, HighPassFilter
@@ -52,6 +55,62 @@ LAUNCH_BOOST_FROM = 0.4  # m/s^2
 LAUNCH_BOOST_GAIN = 1.2
 LAUNCH_BOOST_MAX = 0.75  # m/s^2
 
+# *** test hook (toyota-tune-test-only): a fixed launch boost on the PCM-model path, selected at runtime by the stop-and-go
+# maneuver daemon. It rewrites VARIANT_PATH (atomically) at least once a second while a maneuver runs and deletes it when
+# done. A variant is adopted only while moving or disengaged. Missing, stale (unchanged for 2 s) or invalid files mean the
+# default, which is exactly the normal controller.
+VARIANT_PATH = '/dev/shm/toyota_long_variant.json'
+VARIANT_POLL_FRAMES = 48   # 0.48 s (a multiple of the 3-frame ACC_CONTROL step)
+VARIANT_STALE_POLLS = 4    # mtime unchanged this many polls -> stale
+
+
+@dataclass(frozen=True)
+class LongVariant:
+  name: str = 'default'
+  boost_fixed: float | None = None  # m/s^2: a fixed launch boost instead of the request-scaled one
+
+  @staticmethod
+  def parse(d: dict) -> 'LongVariant':
+    unknown = set(d) - {f.name for f in fields(LongVariant)}
+    if unknown:
+      raise ValueError(f'unknown keys {sorted(unknown)}')
+    v = LongVariant(**d)
+    b = v.boost_fixed
+    if b is not None and (not isinstance(b, (int, float)) or isinstance(b, bool) or not 0.0 <= b <= 1.5):
+      raise ValueError('boost_fixed must be null or a number in [0, 1.5]')
+    return v
+
+
+DEFAULT_VARIANT = LongVariant()
+
+
+class VariantFile:
+  def __init__(self, path: str = VARIANT_PATH):
+    self.path = path
+    self.mtime: int | None = None
+    self.unchanged = 0
+    self.current: LongVariant | None = None
+
+  def poll(self) -> LongVariant | None:
+    try:
+      mtime = os.stat(self.path).st_mtime_ns
+    except OSError:
+      self.mtime, self.current = None, None
+      return None
+    if mtime != self.mtime:
+      self.mtime, self.unchanged = mtime, 0
+      try:
+        with open(self.path) as f:
+          self.current = LongVariant.parse(json.load(f))
+      except Exception as e:
+        carlog.error(f"toyota long variant file invalid: {e}")
+        self.current = None
+    else:
+      self.unchanged += 1
+      if self.unchanged >= VARIANT_STALE_POLLS:
+        self.current = None
+    return self.current
+
 # LKA limits
 # EPS faults if you apply torque while the steering rate is above 100 deg/s for too long
 MAX_STEER_RATE = 100  # deg/s
@@ -88,6 +147,8 @@ class CarController(CarControllerBase):
     self.pcm_addition = 0.0    # m/s^2, what the PCM adds to our command, read back from ACCEL_NET
     self.pcm_acc_status = 0
     self.pcm_addition_jump = False  # the PCM left its standstill (11 -> 8): its integrator jumps to a floor
+    self.variant_file = VariantFile()  # test hook
+    self.variant = DEFAULT_VARIANT
     self.accel_i = 0.0         # m/s^2, our integrator
     self.accel_req_hist: deque[float | None] = deque(maxlen=round(ACCEL_KI_DELAY / (DT_CTRL * 3)))
     # *** end long control state ***
@@ -227,6 +288,12 @@ class CarController(CarControllerBase):
           else:
             self.distance_button = 0
 
+        if self.frame % VARIANT_POLL_FRAMES == 0:  # test hook: switch only while moving or disengaged
+          new = self.variant_file.poll() or DEFAULT_VARIANT
+          if new != self.variant and (not CS.out.standstill or not CC.longActive):
+            carlog.warning(f"toyota long variant: {new.name}")
+            self.variant = new
+
         accel = actuators.accel
         standstill = CS.out.standstill
         launching = CC.longActive and not stopping and standstill and accel > 0.0  # until the wheels turn
@@ -259,7 +326,8 @@ class CarController(CarControllerBase):
             need = 0.0  # holding: just the request
           pcm_accel_cmd = accel + grade + need + self.accel_i - self.pcm_addition if CC.longActive else accel
           if launching and CS.turbine_speed == 0.0:
-            pcm_accel_cmd += float(np.clip(LAUNCH_BOOST_GAIN * (accel - LAUNCH_BOOST_FROM), 0., LAUNCH_BOOST_MAX))
+            boost = float(np.clip(LAUNCH_BOOST_GAIN * (accel - LAUNCH_BOOST_FROM), 0., LAUNCH_BOOST_MAX))
+            pcm_accel_cmd += boost if self.variant.boost_fixed is None else self.variant.boost_fixed  # test hook
           if CC.longActive:  # no faster than the PCM lets its command fall, so it uses what we send
             pcm_accel_cmd = max(pcm_accel_cmd, self.accel - float(np.interp(v, PCM_CMD_FALL_RATE_BP, PCM_CMD_FALL_RATE_V)) * DT_CTRL * 3)
         else:
