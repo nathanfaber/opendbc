@@ -34,12 +34,18 @@
 
 #define SUBARU_MAIN_BUS 0U
 #define SUBARU_ALT_BUS  1U
+#define SUBARU_CAM_BUS  2U
 
 #define SUBARU_BASE_TX_MSGS(alt_bus, lkas_msg) \
   {(lkas_msg),                   SUBARU_MAIN_BUS, 8, .check_relay = true},  \
   {MSG_SUBARU_ES_DashStatus,     SUBARU_MAIN_BUS, 8, .check_relay = true},  \
   {MSG_SUBARU_ES_LKAS_State,     SUBARU_MAIN_BUS, 8, .check_relay = true},  \
   {MSG_SUBARU_ES_Infotainment,   SUBARU_MAIN_BUS, 8, .check_relay = true},  \
+
+// Stop and Go: openpilot re-sends Throttle to the camera (EyeSight) with a spoofed pedal value
+// to trigger the stock ACC resume. Only enabled when the user opts in.
+#define SUBARU_STOP_AND_GO_TX_MSGS \
+  {MSG_SUBARU_Throttle,    SUBARU_CAM_BUS, 8, .check_relay = true}, \
 
 #define SUBARU_COMMON_TX_MSGS(alt_bus) \
   {MSG_SUBARU_ES_Distance, (alt_bus), 8, .check_relay = false}, \
@@ -156,9 +162,18 @@ static safety_config subaru_init(uint16_t param) {
     SUBARU_COMMON_TX_MSGS(SUBARU_ALT_BUS)
   };
 
+  static const CanMsg SUBARU_STOP_AND_GO_TX_MSGS_LIST[] = {
+    SUBARU_BASE_TX_MSGS(SUBARU_MAIN_BUS, MSG_SUBARU_ES_LKAS)
+    SUBARU_COMMON_TX_MSGS(SUBARU_MAIN_BUS)
+    SUBARU_STOP_AND_GO_TX_MSGS
+  };
+
   const uint16_t SUBARU_PARAM_GEN2 = 1;
+  const uint16_t SUBARU_PARAM_STOP_AND_GO = 8;
 
   safety_setup.subaru_gen2 = GET_FLAG(param, SUBARU_PARAM_GEN2);
+  // stop and go is only supported on gen1 global platforms
+  safety_setup.subaru_stop_and_go = GET_FLAG(param, SUBARU_PARAM_STOP_AND_GO) && !safety_setup.subaru_gen2;
 
   // TODO: re-enable once more work is done on the limits
   // revert this in the PR that re-enables Subaru longitudinal: https://github.com/commaai/opendbc/pull/3689
@@ -173,7 +188,8 @@ static safety_config subaru_init(uint16_t param) {
     static const RxCheck subaru_rx_checks[] = {
       SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
     };
-    ret = BUILD_SAFETY_CFG(subaru_rx_checks, SUBARU_TX_MSGS);
+    ret = safety_setup.subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_rx_checks, SUBARU_STOP_AND_GO_TX_MSGS_LIST) :
+                                            BUILD_SAFETY_CFG(subaru_rx_checks, SUBARU_TX_MSGS);
   }
   return ret;
 }

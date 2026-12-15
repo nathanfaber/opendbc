@@ -4,6 +4,7 @@ from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags
+from opendbc.car.subaru.stop_and_go import SnGCarState
 from opendbc.car import CanSignalRateCalculator
 
 
@@ -14,6 +15,7 @@ class CarState(CarStateBase):
     self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
+    self.sng = SnGCarState()
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -134,6 +136,8 @@ class CarState(CarStateBase):
       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
 
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID | SubaruFlags.GLOBAL_GEN2)):
+      self.sng.update_sng(cp)
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
 

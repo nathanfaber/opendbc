@@ -377,6 +377,7 @@ typedef struct {
   bool nissan_alt_eps;
 
   bool subaru_gen2;
+  bool subaru_stop_and_go;
   bool subaru_pg_reversed_driver_torque;
 
   bool tesla_longitudinal;

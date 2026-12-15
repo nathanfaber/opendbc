@@ -57,6 +57,7 @@ class SubaruSafetyFlags(IntFlag):
   GEN2 = 1
   LONG = 2
   PREGLOBAL_REVERSED_DRIVER_TORQUE = 4
+  STOP_AND_GO = 8
 
 
 class SubaruFlags(IntFlag):
@@ -64,6 +65,7 @@ class SubaruFlags(IntFlag):
   SEND_INFOTAINMENT = 1
   DISABLE_EYESIGHT = 2
   HAS_BSM = 128  # blind spot monitoring
+  STOP_AND_GO = 256  # user opt-in, set by openpilot from the SubaruStopAndGo param
 
   # Static flags
   GLOBAL_GEN2 = 4
